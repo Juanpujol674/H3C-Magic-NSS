@@ -1,0 +1,177 @@
+name: Three routers NSS
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 23 * * *' # 07:00 China Standard Time
+concurrency:
+  group: three-routers
+  cancel-in-progress: false
+permissions:
+  contents: read
+
+env:
+  CI_DIR: .github/ci/ipq50xx
+  TARGET: qualcommax/ipq50xx
+
+jobs:
+  build:
+    name: LYW-30M, VS010 and CMLYQ706X
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h / | tail -1
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update || true
+          sudo apt-get install -y bzip2 g++ gawk gcc git glibc-source libncurses-dev make rsync \
+            python3-setuptools python3-pyelftools swig unzip zstd
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0          # scripts/getver.sh derives the revision from history
+
+      - name: Feeds
+        run: |
+          set -euo pipefail
+          # No video packages in these images. Qt5 and Qt6 currently introduce
+          # recursive Kconfig dependencies even when neither is selected.
+          cp "$CI_DIR/h3c.feeds" feeds.conf
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          fetch_package() {
+            local repo=$1 rev=$2
+            shift 2
+            git init -q /tmp/srcpkg-"$rev"
+            git -C /tmp/srcpkg-"$rev" fetch --depth=1 "https://github.com/$repo.git" "$rev"
+            git -C /tmp/srcpkg-"$rev" archive "$rev" "$@" | tar -x -C package
+          }
+          fetch_package ones20250/packages a3b0542d7c693a7fc6707fd959462ceb28693e09 luci-app-wolultra
+          fetch_package xxxpush/xxmesh 14fab456b63ddfd1e2991db4629071cc989a9340 zmesh luci-app-zmesh
+          fetch_package xxxpush/xxmesh-agent a2e126057f737de98a4f1aebf7e3cccc2a2c7b6e zmesh-agent
+
+      - name: Assemble .config
+        run: |
+          set -euo pipefail
+          frags=("${CI_DIR}/common.config" "${CI_DIR}/kmods-extra.config" "${CI_DIR}/three.config")
+          # this tree's builds are not upstream's: drop its build user and domain
+          grep -hv '^CONFIG_KERNEL_BUILD_' "${frags[@]}" >.config
+          make defconfig
+          # every explicit request must survive defconfig (the last fragment wins)
+          dropped=0
+          while IFS= read -r req; do
+            grep -qxF "$req" .config || { echo "::error::defconfig dropped $req"; dropped=1; }
+          done < <(grep -hE '^CONFIG_[A-Za-z0-9_-]+=|^# CONFIG_PACKAGE_[A-Za-z0-9_-]+ is not set' "${CI_DIR}/three.config" \
+                   | grep -v -e '^CONFIG_KERNEL_BUILD_' -e 'wpad-basic-mbedtls is not set')
+          [ "$dropped" = 0 ]
+          grep -q '^CONFIG_NSS_FIRMWARE_VERSION_12_2=y' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-nss=y' .config
+          grep -q '^CONFIG_PACKAGE_kmod-wireguard=m' .config
+          ! grep -q '^CONFIG_VERSION_FILENAMES=y' .config
+          ./scripts/diffconfig.sh >diffconfig-h3c.txt
+          cp .config config-release
+
+      - name: Restore source archives
+        id: dl-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: dl
+          key: dl-h3c-none
+          restore-keys: |
+            dl-h3c-
+
+      - name: Download sources
+        timeout-minutes: 75
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: 1000
+          GIT_HTTP_LOW_SPEED_TIME: 60
+          CURL_OPTIONS: --speed-limit 1000 --speed-time 60
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            timeout --kill-after=60 20m make download -j"$(nproc)" && exit 0
+            echo "::warning::download attempt $attempt failed"
+            find dl -maxdepth 1 -name '*.dl' -printf '::warning::unfinished download: %f (%s bytes)\n' || true
+            sleep 5
+          done
+          echo "::error::the sources could not be downloaded in three attempts"
+          exit 1
+
+      - name: Compute source archive key
+        id: dl-key
+        run: |
+          set -euo pipefail
+          sum=$(find dl/ -maxdepth 1 -type f ! -name '*.dl' ! -name '*.hash' -printf '%f %s\n' | LC_ALL=C sort | sha256sum | cut -c1-16)
+          echo "key=dl-h3c-${sum}" >>"$GITHUB_OUTPUT"
+
+      - name: Save source archives
+        if: steps.dl-key.outputs.key != steps.dl-restore.outputs.cache-matched-key
+        uses: actions/cache/save@v6
+        with:
+          path: dl
+          key: ${{ steps.dl-key.outputs.key }}
+
+      - name: Compute ccache key
+        id: ccache
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse HEAD:toolchain)
+          sum=$({ echo "$tree"; grep -E '^CONFIG_(BINUTILS|GCC|LIBC|MUSL)_' .config; gcc --version; as --version; } \
+                | sha256sum | cut -c1-16)
+          echo "prefix=ccache-h3c-${sum}-" >>"$GITHUB_OUTPUT"
+
+      - name: Restore ccache
+        uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.prefix }}${{ github.run_id }}
+          restore-keys: ${{ steps.ccache.outputs.prefix }}
+
+      - name: Build
+        env:
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 4G
+        run: |
+          set -euo pipefail
+          if ! make -j"$(nproc)"; then
+            make -j1 V=s 2>&1 | tail -300
+          fi
+          CCACHE_DIR="$PWD/.ccache" staging_dir/host/bin/ccache -s || true
+          T="bin/targets/$TARGET"
+          mkdir out
+          for dev in lingyan_lyw-30m cucc_vs010 aifeixun_cmlyq706x; do
+            case "$dev" in
+              lingyan_lyw-30m) model=LYW-30M ;;
+              cucc_vs010) model=VS010 ;;
+              aifeixun_cmlyq706x) model=CMLYQ706X ;;
+            esac
+            for suffix in factory.ubi sysupgrade.bin; do
+              src="$T/openwrt-qualcommax-ipq50xx-$dev-squashfs-$suffix"
+              test -s "$src"
+              cp "$src" "out/H3C-Magic-NSS-$model-$suffix"
+            done
+            tar -tf "out/H3C-Magic-NSS-$model-sysupgrade.bin" > /tmp/entries
+            grep -Fx "sysupgrade-$dev/kernel" /tmp/entries
+            grep -Fx "sysupgrade-$dev/root" /tmp/entries
+          done
+          for p in luci-app-upnp luci-app-wolultra luci-app-zmesh zmeshd zmesh-ctl zmesh-agent; do
+            grep -h "^$p " "$T"/*.manifest
+          done
+          cp "$T"/*.manifest diffconfig-h3c.txt out/
+          echo "CMLYQ706X experimental MP02.1, VS010 radio data. Not tested on device. Do not cross-flash models or use the previous 119 MiB layout." > out/README.txt
+          (cd out && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: H3C-Magic-NSS-${{ github.run_number }}
+          path: out/
+          retention-days: 14

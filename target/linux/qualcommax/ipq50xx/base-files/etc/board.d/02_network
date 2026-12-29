@@ -7,7 +7,7 @@ ipq50xx_setup_interfaces()
 {
 	local board="$1"
 	case $board in
-	cucc,vs010|\
+	aifeixun,cmlyq706x|cucc,vs010|\
 	elecom,wrc-x3000gs2|\
 	elecom,wrc-x3000gst2|\
 	hangxin,hw3000b1|\

@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+// Both OEM slots include the same AP-MP02.1 DTB as the VS010.
+// Reuse its radio variant for now. Wiring and RF performance need board testing.
+#include "ipq5018-cucc-vs010.dts"
+
+/ {
+	model = "Aifeixun CMLYQ706X";
+	compatible = "aifeixun,cmlyq706x", "qcom,ipq5018";
+};

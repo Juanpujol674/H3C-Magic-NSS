@@ -693,7 +693,7 @@ platform_do_upgrade() {
 	cmcc,mr3000d-ci|\
 	cmcc,pz-l8|\
 	cmcc,rax3000q|\
-	cucc,vs010|\
+	aifeixun,cmlyq706x|cucc,vs010|\
 	hangxin,hw3000b1|\
 	lingyan,lyw-30m|\
 	ruijie,rg-ma3063|\

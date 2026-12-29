@@ -203,6 +203,15 @@ define Device/cucc_vs010
 endef
 TARGET_DEVICES += cucc_vs010
 
+define Device/aifeixun_cmlyq706x
+	$(call Device/cucc_vs010)
+	DEVICE_DTS := ipq5018-aifeixun-cmlyq706x
+	DEVICE_VENDOR := Aifeixun
+	DEVICE_MODEL := CMLYQ706X
+	SUPPORTED_DEVICES := aifeixun,cmlyq706x
+endef
+TARGET_DEVICES += aifeixun_cmlyq706x
+
 define Device/tcl_t30-pro
 	$(call Device/FitImageLzma)
 	$(call Device/UbiFit)
