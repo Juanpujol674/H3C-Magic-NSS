@@ -164,11 +164,12 @@ jobs:
             grep -Fx "sysupgrade-$dev/kernel" /tmp/entries
             grep -Fx "sysupgrade-$dev/root" /tmp/entries
           done
+          python3 "$CI_DIR/check-cmlyq706x.py" out/H3C-Magic-NSS-CMLYQ706X-factory.ubi
           for p in luci-app-upnp luci-app-wolultra luci-app-zmesh zmeshd zmesh-ctl zmesh-agent; do
             grep -h "^$p " "$T"/*.manifest
           done
           cp "$T"/*.manifest diffconfig-h3c.txt out/
-          echo "CMLYQ706X experimental MP02.1, VS010 radio data. Not tested on device. Do not cross-flash models or use the previous 119 MiB layout." > out/README.txt
+          echo "CMLYQ706X experimental MP02.1, fresh LAN 192.168.1.1, VS010 radio data. Not tested on device. Do not cross-flash models or use the previous 119 MiB layout." > out/README.txt
           (cd out && sha256sum * > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:

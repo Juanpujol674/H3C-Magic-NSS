@@ -31,8 +31,11 @@ esac
 
 board_config_update
 
-# the subnet of the H3C QSDK images, so a switch between the two keeps it
-ucidef_set_interface "lan" ipaddr "192.168.10.1"
+# Retain the H3C QSDK subnet on the other boards.
+case "$(board_name)" in
+aifeixun,cmlyq706x) ucidef_set_interface "lan" ipaddr "192.168.1.1" ;;
+*) ucidef_set_interface "lan" ipaddr "192.168.10.1" ;;
+esac
 case "$(board_name)" in
 cmcc,mr3000d-ci) h3c_hostname=MR3000D-CI ;;
 cmcc,pz-l8) h3c_hostname=PZ-L8 ;;
