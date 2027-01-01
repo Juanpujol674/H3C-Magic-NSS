@@ -8,15 +8,23 @@
 	compatible = "aifeixun,cmlyq706x", "qcom,ipq5018";
 };
 
-/* The dedicated PHY is LAN3 on CMLYQ706X. QCA8337 port 4 is WAN. */
+/* The dedicated PHY is LAN3 on CMLYQ706X. QCA8337 ports 2, 3, 4 are WAN, LAN1, LAN2. */
 &gmac0 {
 	label = "lan3";
 };
 
 &switch1 {
 	ethernet-ports {
-		ethernet-port@4 {
+		ethernet-port@2 {
 			label = "wan";
+		};
+
+		ethernet-port@3 {
+			label = "lan1";
+		};
+
+		ethernet-port@4 {
+			label = "lan2";
 		};
 	};
 };
