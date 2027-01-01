@@ -1,10 +1,10 @@
-name: Three routers NSS
+name: Daily IPQ50xx Qualcomm NSS
 on:
   workflow_dispatch:
   schedule:
     - cron: '0 23 * * *' # 07:00 China Standard Time
 concurrency:
-  group: three-routers
+  group: ipq50xx-daily
   cancel-in-progress: false
 permissions:
   contents: read
@@ -15,7 +15,13 @@ env:
 
 jobs:
   build:
-    name: LYW-30M, VS010 and CMLYQ706X
+    name: Build ${{ matrix.group }}
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [three, 256m, std]
+    env:
+      GROUP: ${{ matrix.group }}
     runs-on: ubuntu-26.04
     timeout-minutes: 360
     steps:
@@ -63,7 +69,7 @@ jobs:
       - name: Assemble .config
         run: |
           set -euo pipefail
-          frags=("${CI_DIR}/common.config" "${CI_DIR}/kmods-extra.config" "${CI_DIR}/three.config")
+          frags=("${CI_DIR}/common.config" "${CI_DIR}/kmods-extra.config" "${CI_DIR}/$GROUP.config")
           # this tree's builds are not upstream's: drop its build user and domain
           grep -hv '^CONFIG_KERNEL_BUILD_' "${frags[@]}" >.config
           make defconfig
@@ -71,10 +77,14 @@ jobs:
           dropped=0
           while IFS= read -r req; do
             grep -qxF "$req" .config || { echo "::error::defconfig dropped $req"; dropped=1; }
-          done < <(grep -hE '^CONFIG_[A-Za-z0-9_-]+=|^# CONFIG_PACKAGE_[A-Za-z0-9_-]+ is not set' "${CI_DIR}/three.config" \
+          done < <(grep -hE '^CONFIG_[A-Za-z0-9_-]+=|^# CONFIG_PACKAGE_[A-Za-z0-9_-]+ is not set' "${CI_DIR}/$GROUP.config" \
                    | grep -v -e '^CONFIG_KERNEL_BUILD_' -e 'wpad-basic-mbedtls is not set')
           [ "$dropped" = 0 ]
-          grep -q '^CONFIG_NSS_FIRMWARE_VERSION_12_2=y' .config
+          if [[ "$GROUP" == std ]]; then
+            grep -qx 'CONFIG_NSS_FIRMWARE_VERSION_12_5=y' .config
+          else
+            grep -qx 'CONFIG_NSS_FIRMWARE_VERSION_12_2=y' .config
+          fi
           grep -q '^CONFIG_PACKAGE_luci-app-nss=y' .config
           grep -q '^CONFIG_PACKAGE_kmod-wireguard=m' .config
           ! grep -q '^CONFIG_VERSION_FILENAMES=y' .config
@@ -112,7 +122,7 @@ jobs:
         run: |
           set -euo pipefail
           sum=$(find dl/ -maxdepth 1 -type f ! -name '*.dl' ! -name '*.hash' -printf '%f %s\n' | LC_ALL=C sort | sha256sum | cut -c1-16)
-          echo "key=dl-h3c-${sum}" >>"$GITHUB_OUTPUT"
+          echo "key=dl-h3c-$GROUP-${sum}" >>"$GITHUB_OUTPUT"
 
       - name: Save source archives
         if: steps.dl-key.outputs.key != steps.dl-restore.outputs.cache-matched-key
@@ -128,7 +138,7 @@ jobs:
           tree=$(git rev-parse HEAD:toolchain)
           sum=$({ echo "$tree"; grep -E '^CONFIG_(BINUTILS|GCC|LIBC|MUSL)_' .config; gcc --version; as --version; } \
                 | sha256sum | cut -c1-16)
-          echo "prefix=ccache-h3c-${sum}-" >>"$GITHUB_OUTPUT"
+          echo "prefix=ccache-h3c-$GROUP-${sum}-" >>"$GITHUB_OUTPUT"
 
       - name: Restore ccache
         uses: actions/cache@v6
@@ -147,32 +157,54 @@ jobs:
             make -j1 V=s 2>&1 | tail -300
           fi
           CCACHE_DIR="$PWD/.ccache" staging_dir/host/bin/ccache -s || true
-          T="bin/targets/$TARGET"
-          mkdir out
-          for dev in lingyan_lyw-30m cucc_vs010 aifeixun_cmlyq706x; do
-            case "$dev" in
-              lingyan_lyw-30m) model=LYW-30M ;;
-              cucc_vs010) model=VS010 ;;
-              aifeixun_cmlyq706x) model=CMLYQ706X ;;
-            esac
-            for suffix in factory.ubi sysupgrade.bin; do
-              src="$T/openwrt-qualcommax-ipq50xx-$dev-squashfs-$suffix"
-              test -s "$src"
-              cp "$src" "out/H3C-Magic-NSS-$model-$suffix"
+      - name: Package firmware and verify selected profiles
+        run: |
+          set -euo pipefail
+          if [[ "$GROUP" == three ]]; then
+            for p in luci-app-upnp luci-app-wolultra luci-app-zmesh zmeshd zmesh-ctl zmesh-agent; do
+              grep -h "^$p " "bin/targets/$TARGET"/*.manifest
             done
-            tar -tf "out/H3C-Magic-NSS-$model-sysupgrade.bin" > /tmp/entries
-            grep -Fx "sysupgrade-$dev/kernel" /tmp/entries
-            grep -Fx "sysupgrade-$dev/root" /tmp/entries
-          done
-          python3 "$CI_DIR/check-cmlyq706x.py" out/H3C-Magic-NSS-CMLYQ706X-factory.ubi
-          for p in luci-app-upnp luci-app-wolultra luci-app-zmesh zmeshd zmesh-ctl zmesh-agent; do
-            grep -h "^$p " "$T"/*.manifest
-          done
-          cp "$T"/*.manifest diffconfig-h3c.txt out/
-          echo "CMLYQ706X experimental MP02.1, fresh LAN 192.168.1.1, VS010 radio data. Not tested on device. Do not cross-flash models or use the previous 119 MiB layout." > out/README.txt
-          (cd out && sha256sum * > SHA256SUMS)
+          fi
+          python3 "$CI_DIR/package-images.py" "$GROUP" --output out
+          cp diffconfig-h3c.txt out/
+          (cd out && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: H3C-Magic-NSS-${{ github.run_number }}
+          name: firmware-${{ matrix.group }}
           path: out/
-          retention-days: 14
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: images
+      - name: Publish verified images and original filenames
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          stamp=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)
+          tag="daily-$stamp-$GITHUB_RUN_ID"
+          mkdir assets
+          for group in three 256m std; do
+            dir="images/firmware-$group"
+            (cd "$dir" && sha256sum -c SHA256SUMS)
+            (cd "$dir" && zip -q "../../assets/IPQ50xx-Qualcomm-NSS-$group-$stamp.zip" ./*)
+            for image in "$dir"/*.bin; do
+              name=$(basename "$image")
+              cp "$image" "assets/${name// /-}"
+            done
+          done
+          (cd assets && sha256sum *.bin *.zip > SHA256SUMS)
+          gh release create "$tag" assets/* --draft --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "IPQ50xx-Qualcomm NSS · DavidWei · $stamp CST" \
+            --notes "每日自动构建，未经逐机实测。ZIP 保留文件名和 images.tsv 格式对照表。下载前核对机型、分区和原始格式。factory 的 .bin 后缀不改变 UBI、IMG 等原始内容。sysupgrade 仅供适配的 OpenWrt 系统升级。"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
