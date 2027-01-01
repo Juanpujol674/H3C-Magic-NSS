@@ -64,7 +64,7 @@ def package(group, src, dst, stamp):
     with (dst / "SHA256SUMS").open("w") as sums:
         for row in rows[1:]:
             name, _, digest = row.split("\t")
-            print(digest, " ", name, file=sums)
+            print(f"{digest}  {name}", file=sums)
     print(group, len(devices), "devices,", len(rows)-1, "images in", dst)
 
 
